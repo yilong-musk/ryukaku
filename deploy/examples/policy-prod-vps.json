@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "device_id": "prod-vps-01",
+  "trust_zone": "sensitive",
+  "pinned_user_pubkeys": [
+    "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "max_tier": "read_only",
+  "taint_escalate_writes_to_approval": true,
+  "tags": ["cloud", "prod", "linux"],
+  "fs": {
+    "allow_roots": [
+      "/var/log/app",
+      "/srv/app/releases"
+    ],
+    "hard_deny_paths": [
+      "**/.git/**",
+      "**/.gitmodules",
+      "**/.ssh/**",
+      "**/.aws/**",
+      "**/.gnupg/**",
+      "**/.env",
+      "**/.env.*",
+      "**/id_rsa*",
+      "**/id_ed25519*",
+      "/etc/ryukaku/**",
+      "/etc/shadow",
+      "/root/**"
+    ],
+    "max_read_bytes": 1048576,
+    "max_write_bytes": 1048576,
+    "max_transfer_bytes": 268435456
+  },
+  "exec": {
+    "run_as_user": "ryukaku-worker",
+    "landlock": "enforce",
+    "default_timeout_secs": 60,
+    "max_timeout_secs": 300,
+    "max_memory_mb": 1024,
+    "auto_allow_bins": [
+      {
+        "bin": "/usr/bin/systemctl",
+        "allow_subcommands": ["status", "is-active"]
+      },
+      {
+        "bin": "/usr/bin/journalctl",
+        "allow_subcommands": []
+      },
+      {
+        "bin": "/usr/bin/docker",
+        "allow_subcommands": ["ps", "logs", "stats"]
+      }
+    ],
+    "hard_deny_bins": [
+      "mkfs",
+      "dd",
+      "shutdown",
+      "reboot",
+      "passwd",
+      "sudo",
+      "su",
+      "curl",
+      "wget"
+    ]
+  },
+  "delegation": {
+    "enabled": false,
+    "require_git_worktree": true,
+    "allow_nested_delegation": false,
+    "max_concurrent_tasks": 1,
+    "allowed_agents": [],
+    "require_approval": true
+  },
+  "wol": {
+    "enabled": false,
+    "require_approval": true,
+    "allowed_targets": []
+  },
+  "redaction": {
+    "enabled": true,
+    "redact_private_keys": true,
+    "redact_known_tokens": true,
+    "redact_env_assignments": true
+  }
+}

@@ -1,0 +1,38 @@
+[Unit]
+Description=Ryukaku Zero-Trust Control Hub & MCP Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ryukaku-hub
+Group=ryukaku-hub
+# Bind agent tunnel on 0.0.0.0:9443 (TLS 1.3 + Ed25519 mutual auth).
+# Enable native TLS 1.3 on the HTTP/MCP API port (--http-tls).
+# For remote MCP clients, change --http-listen to 0.0.0.0:8443 (with --http-tls).
+ExecStart=/usr/local/bin/ryukaku-hub serve \
+  --dir /etc/ryukaku/hub \
+  --agent-listen 0.0.0.0:9443 \
+  --http-listen 127.0.0.1:8443 \
+  --http-tls
+Restart=on-failure
+RestartSec=3
+
+# Systemd defense-in-depth hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/etc/ryukaku/hub
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

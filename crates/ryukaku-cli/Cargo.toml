@@ -1,0 +1,18 @@
+[package]
+name = "ryukaku-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ryukaku-proto.workspace = true
+ryukaku-crypto.workspace = true
+ryukaku-transport.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true

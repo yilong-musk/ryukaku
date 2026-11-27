@@ -1,0 +1,45 @@
+[Unit]
+Description=Ryukaku Zero-Trust Device Node Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Create /etc/ryukaku/node.env (chmod 0600) containing:
+#   RYUKAKU_HUB_ADDR=hub.example.com:9443
+#   RYUKAKU_HUB_PUBKEY=ed25519:...
+#   RYUKAKU_HUB_CERT_SHA256=<64-hex-sha256>
+#   RYUKAKU_HUB_SNI=hub.example.com
+EnvironmentFile=/etc/ryukaku/node.env
+
+# Security note on privilege dropping:
+# - If policy.json sets `exec.run_as_user` (e.g. "ryukaku-worker"), keep User=root
+#   with only CAP_SETUID CAP_SETGID so `ryukaku-node` drops privileges per child
+#   while `/etc/ryukaku/policy.json` (root:root 0644) remains immutable to children.
+# - Otherwise, uncomment `User=ryukaku-node`, `Group=ryukaku-node`, `NoNewPrivileges=yes`,
+#   and clear `CapabilityBoundingSet=`.
+User=root
+Group=root
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+
+ExecStart=/usr/local/bin/ryukaku-node run \
+  --policy /etc/ryukaku/policy.json \
+  --key /etc/ryukaku/device.key \
+  --hub ${RYUKAKU_HUB_ADDR} \
+  --hub-pubkey ${RYUKAKU_HUB_PUBKEY} \
+  --hub-cert-sha256 ${RYUKAKU_HUB_CERT_SHA256} \
+  --hub-sni ${RYUKAKU_HUB_SNI}
+Restart=always
+RestartSec=3
+
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ryukaku.node</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ryukaku-node</string>
+    <string>run</string>
+    <string>--policy</string>
+    <string>/etc/ryukaku/policy.json</string>
+    <string>--key</string>
+    <string>/etc/ryukaku/device.key</string>
+    <string>--hub</string>
+    <string>hub.example.com:9443</string>
+    <string>--hub-pubkey</string>
+    <string>ed25519:REPLACE_WITH_HUB_PUBKEY</string>
+    <string>--hub-cert-sha256</string>
+    <string>REPLACE_WITH_64_HEX_HUB_TLS_CERT_SHA256</string>
+    <string>--hub-sni</string>
+    <string>hub.example.com</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/ryukaku-node.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/var/log/ryukaku-node.err.log</string>
+</dict>
+</plist>

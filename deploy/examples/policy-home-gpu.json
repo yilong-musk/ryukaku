@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "device_id": "home-gpu-4090",
+  "trust_zone": "dev",
+  "pinned_user_pubkeys": [
+    "ed25519:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "max_tier": "workspace_write",
+  "taint_escalate_writes_to_approval": true,
+  "tags": ["home", "gpu", "workstation"],
+  "fs": {
+    "allow_roots": [
+      "/home/dev/projects",
+      "/data/datasets"
+    ],
+    "hard_deny_paths": [
+      "**/.git/**",
+      "**/.gitmodules",
+      "**/.ssh/**",
+      "**/.aws/**",
+      "**/.gnupg/**",
+      "**/.env",
+      "**/.env.*",
+      "**/id_rsa*",
+      "**/id_ed25519*",
+      "/etc/ryukaku/**"
+    ],
+    "max_read_bytes": 2097152,
+    "max_write_bytes": 4194304,
+    "max_transfer_bytes": 536870912
+  },
+  "exec": {
+    "run_as_user": "dev",
+    "landlock": "best_effort",
+    "default_timeout_secs": 180,
+    "max_timeout_secs": 1800,
+    "max_memory_mb": 8192,
+    "auto_allow_bins": [
+      {
+        "bin": "/usr/bin/git",
+        "allow_subcommands": ["status", "diff", "log", "branch", "show"],
+        "allow_flags": ["--short", "-s", "--stat", "--oneline", "-1", "-5", "-10"]
+      },
+      {
+        "bin": "/usr/bin/nvidia-smi",
+        "allow_subcommands": [],
+        "allow_flags": ["-L", "--query-gpu=name,memory.total,memory.used,utilization.gpu", "--format=csv"]
+      },
+      {
+        "bin": "/bin/ls",
+        "allow_subcommands": [],
+        "allow_flags": ["-l", "-a", "-la", "-lh"],
+        "allow_path_args": true
+      }
+    ],
+    "hard_deny_bins": [
+      "mkfs",
+      "dd",
+      "shutdown",
+      "reboot",
+      "passwd",
+      "sudo",
+      "su"
+    ]
+  },
+  "delegation": {
+    "enabled": true,
+    "require_git_worktree": true,
+    "allow_nested_delegation": false,
+    "max_concurrent_tasks": 2,
+    "allowed_agents": ["claude", "codex"],
+    "require_approval": true
+  },
+  "wol": {
+    "enabled": false,
+    "require_approval": true,
+    "allowed_targets": []
+  },
+  "redaction": {
+    "enabled": true,
+    "redact_private_keys": true,
+    "redact_known_tokens": true,
+    "redact_env_assignments": true
+  }
+}

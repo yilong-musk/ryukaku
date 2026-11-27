@@ -1,0 +1,19 @@
+# Build outputs
+/target
+
+# Secrets, credentials, and runtime state
+*.key
+*.pem
+*.token
+*.jsonl
+.env
+.env.*
+.ryukaku-state/
+revoked-grants.json
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ryukaku-proto",
+    "crates/ryukaku-crypto",
+    "crates/ryukaku-policy",
+    "crates/ryukaku-sandbox",
+    "crates/ryukaku-transport",
+    "crates/ryukaku-node",
+    "crates/ryukaku-hub",
+    "crates/ryukaku-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace.dependencies]
+# Internal crates
+ryukaku-proto = { path = "crates/ryukaku-proto" }
+ryukaku-crypto = { path = "crates/ryukaku-crypto" }
+ryukaku-policy = { path = "crates/ryukaku-policy" }
+ryukaku-sandbox = { path = "crates/ryukaku-sandbox" }
+ryukaku-transport = { path = "crates/ryukaku-transport" }
+
+# Strictly vetted minimal external dependencies (default-features = false everywhere)
+ring = { version = "0.17.14", default-features = false, features = ["alloc", "std"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "sync", "process", "signal", "macros"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
+rcgen = { version = "0.13.2", default-features = false, features = ["crypto", "ring"] }
+libc = { version = "0.2.191", default-features = false, features = ["std"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

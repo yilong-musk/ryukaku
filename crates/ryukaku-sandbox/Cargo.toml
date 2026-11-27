@@ -1,0 +1,30 @@
+[package]
+name = "ryukaku-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Only this isolated crate may use narrowly scoped #[allow(unsafe_code)] for OS syscalls.
+[lints.rust]
+unsafe_code = "warn"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[dependencies]
+ryukaku-proto.workspace = true
+ryukaku-crypto.workspace = true
+ryukaku-policy.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

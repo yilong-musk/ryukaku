@@ -1,0 +1,47 @@
+# Strict supply-chain & dependency guardrails for Ryukaku.
+# Run: cargo deny check
+
+[graph]
+all-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# Only skip known unavoidable transitive split inside `ring` (Windows target only)
+skip = [
+    { crate = "windows-sys@0.52.0", reason = "pinned by ring 0.17.14 on Windows targets" },
+]
+
+# Explicitly forbid bloated or unsafe-by-default dependency families
+deny = [
+    { name = "openssl" },
+    { name = "openssl-sys" },
+    { name = "clap" },
+    { name = "axum" },
+    { name = "tonic" },
+    { name = "reqwest" },
+    { name = "regex" },
+    { name = "tracing-subscriber" },
+    { name = "rusqlite" },
+    { name = "sqlx" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
