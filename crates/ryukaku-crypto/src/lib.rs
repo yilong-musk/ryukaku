@@ -2,6 +2,8 @@
 //! Provides Ed25519 identity/grants/approvals, X25519+HKDF+ChaCha20-Poly1305 E2E streams,
 //! and SHA-256 helpers.
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 
 use ring::{
@@ -14,7 +16,7 @@ use ring::{
 };
 use ryukaku_proto::{
     AccessTier, Action, ApprovalUnlock, PendingApprovalNotice, ProtoError, RpcRequestBody,
-    SessionGrant, SignedRpcEnvelope, SignedSessionGrant, hex_decode, hex_encode,
+    SessionGrant, SignedRpcEnvelope, SignedSessionGrant, TransferKex, hex_decode, hex_encode,
     signing::{
         action_digest_payload, approval_notice_signing_payload, approval_signing_payload,
         grant_signing_payload, rpc_signing_payload, transfer_kex_payload,
@@ -312,7 +314,6 @@ pub fn verify_grant(
 
     let payload = grant_signing_payload(&signed.grant)?;
     claimed_pk.verify_hex(&payload, &signed.signature_hex)?;
-    // Validate session_pubkey and any pinned device_pubkeys formats early.
     let _ = Ed25519PublicKey::from_prefixed_string(&signed.grant.session_pubkey)?;
     for (dev_id, pk_str) in &signed.grant.device_pubkeys {
         if dev_id.trim().is_empty() {
@@ -457,51 +458,16 @@ pub fn sign_approval(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn sign_transfer_kex(
-    device_identity: &Ed25519Identity,
-    transfer_id: &str,
-    src_device: &str,
-    dst_device: &str,
-    role: &str,
-    x25519_pub_hex: &str,
-    total_bytes: u64,
-    sha256_hex: &str,
-) -> String {
-    let payload = transfer_kex_payload(
-        transfer_id,
-        src_device,
-        dst_device,
-        role,
-        x25519_pub_hex,
-        total_bytes,
-        sha256_hex,
-    );
-    device_identity.sign_hex(&payload)
+pub fn sign_transfer_kex(device_identity: &Ed25519Identity, kex: &TransferKex<'_>) -> String {
+    device_identity.sign_hex(&transfer_kex_payload(kex))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn verify_transfer_kex(
     expected_peer_pk: &Ed25519PublicKey,
-    transfer_id: &str,
-    src_device: &str,
-    dst_device: &str,
-    role: &str,
-    x25519_pub_hex: &str,
-    total_bytes: u64,
-    sha256_hex: &str,
+    kex: &TransferKex<'_>,
     sig_hex: &str,
 ) -> Result<(), CryptoError> {
-    let payload = transfer_kex_payload(
-        transfer_id,
-        src_device,
-        dst_device,
-        role,
-        x25519_pub_hex,
-        total_bytes,
-        sha256_hex,
-    );
-    expected_peer_pk.verify_hex(&payload, sig_hex)
+    expected_peer_pk.verify_hex(&transfer_kex_payload(kex), sig_hex)
 }
 
 pub fn verify_approval(
@@ -763,20 +729,19 @@ mod tests {
         let tier = verify_rpc_envelope(&env, &pinned, "home-pc", 1020);
         assert_eq!(tier, Ok(AccessTier::WorkspaceWrite));
 
-        // Wrong device must fail
         assert_eq!(
             verify_rpc_envelope(&env, &pinned, "prod-vps", 1020),
-            Err(CryptoError::DeviceNotAuthorized)
+            Err(CryptoError::DeviceNotAuthorized),
+            "grant must not authorize an unlisted device"
         );
 
-        // Tampered action must fail
         env.body.taint = TaintLevel::ExternalData;
         assert_eq!(
             verify_rpc_envelope(&env, &pinned, "home-pc", 1020),
-            Err(CryptoError::InvalidSignature)
+            Err(CryptoError::InvalidSignature),
+            "mutating a signed body must invalidate the signature"
         );
 
-        // Untrusted signer must fail
         let bad_grant = sign_grant(&attacker, signed_grant.grant).ok();
         assert!(bad_grant.is_some());
         if let Some(bg) = bad_grant {
@@ -785,7 +750,8 @@ mod tests {
             if let Some(be) = bad_env {
                 assert_eq!(
                     verify_rpc_envelope(&be, &pinned, "home-pc", 1020),
-                    Err(CryptoError::UntrustedSigner)
+                    Err(CryptoError::UntrustedSigner),
+                    "grants signed by a non-pinned key must be rejected"
                 );
             }
         }
@@ -817,14 +783,15 @@ mod tests {
             c_recv.open(0, true, &ct).ok().as_deref(),
             Some(b"secret payload".as_slice())
         );
-        // Wrong seq or final flag MUST fail AEAD auth
         assert_eq!(
             c_recv.open(1, true, &ct),
-            Err(CryptoError::DecryptionFailed)
+            Err(CryptoError::DecryptionFailed),
+            "reordered sequence numbers must fail AEAD auth"
         );
         assert_eq!(
             c_recv.open(0, false, &ct),
-            Err(CryptoError::DecryptionFailed)
+            Err(CryptoError::DecryptionFailed),
+            "flipping the final-chunk flag must fail AEAD auth"
         );
     }
 }

@@ -349,7 +349,6 @@ pub fn safe_list_dir(
         }
         let Ok(entry) = item else { continue };
         let entry_path = entry.path();
-        // Hide entries that match hard_deny rules
         let s = entry_path.to_string_lossy();
         if constraints
             .hard_deny_paths
@@ -396,7 +395,6 @@ pub fn safe_write_file_atomic(
     })?;
 
     if create_dirs && !parent.exists() {
-        // Verify nearest existing ancestor before creating directories
         let mut ancestor = parent.to_path_buf();
         while !ancestor.exists() {
             if !ancestor.pop() {
@@ -417,7 +415,6 @@ pub fn safe_write_file_atomic(
     let target_real = real_parent.join(&file_name);
     verify_real_path(&target_real, constraints)?;
 
-    // Reject if target already exists and is a symlink
     if let Ok(meta) = fs::symlink_metadata(&target_real) {
         if meta.file_type().is_symlink() {
             return Err(SandboxError::PolicyViolation(

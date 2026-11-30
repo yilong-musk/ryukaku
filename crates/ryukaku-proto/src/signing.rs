@@ -140,38 +140,41 @@ pub fn hello_device_payload(
     Ok(out)
 }
 
-pub fn transfer_kex_payload(
-    transfer_id: &str,
-    src_device: &str,
-    dst_device: &str,
-    role: &str,
-    x25519_pub_hex: &str,
-    total_bytes: u64,
-    sha256_hex: &str,
-) -> Vec<u8> {
+#[derive(Debug, Clone, Copy)]
+pub struct TransferKex<'a> {
+    pub transfer_id: &'a str,
+    pub src_device: &'a str,
+    pub dst_device: &'a str,
+    pub role: &'a str,
+    pub x25519_pub_hex: &'a str,
+    pub total_bytes: u64,
+    pub sha256_hex: &'a str,
+}
+
+pub fn transfer_kex_payload(kex: &TransferKex<'_>) -> Vec<u8> {
     let mut out = Vec::with_capacity(
         DOMAIN_TRANSFER_KEX.len()
-            + transfer_id.len()
-            + src_device.len()
-            + dst_device.len()
-            + role.len()
-            + x25519_pub_hex.len()
-            + sha256_hex.len()
+            + kex.transfer_id.len()
+            + kex.src_device.len()
+            + kex.dst_device.len()
+            + kex.role.len()
+            + kex.x25519_pub_hex.len()
+            + kex.sha256_hex.len()
             + 16,
     );
     out.extend_from_slice(DOMAIN_TRANSFER_KEX);
-    out.extend_from_slice(transfer_id.as_bytes());
+    out.extend_from_slice(kex.transfer_id.as_bytes());
     out.push(0);
-    out.extend_from_slice(src_device.as_bytes());
+    out.extend_from_slice(kex.src_device.as_bytes());
     out.push(0);
-    out.extend_from_slice(dst_device.as_bytes());
+    out.extend_from_slice(kex.dst_device.as_bytes());
     out.push(0);
-    out.extend_from_slice(role.as_bytes());
+    out.extend_from_slice(kex.role.as_bytes());
     out.push(0);
-    out.extend_from_slice(x25519_pub_hex.as_bytes());
+    out.extend_from_slice(kex.x25519_pub_hex.as_bytes());
     out.push(0);
-    out.extend_from_slice(&total_bytes.to_be_bytes());
+    out.extend_from_slice(&kex.total_bytes.to_be_bytes());
     out.push(0);
-    out.extend_from_slice(sha256_hex.as_bytes());
+    out.extend_from_slice(kex.sha256_hex.as_bytes());
     out
 }

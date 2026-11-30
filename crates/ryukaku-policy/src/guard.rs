@@ -570,7 +570,6 @@ impl PolicyGuard {
                         )));
                     }
                 }
-                // L0 Hard-Deny binaries (match both full path and basename)
                 let basename = Path::new(bin)
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -586,7 +585,6 @@ impl PolicyGuard {
                         bin: bin.clone(),
                     }));
                 }
-                // Validate cwd if supplied
                 let resolved_base_dir = if let Some(dir) = cwd {
                     let norm_dir = normalize_lexical_path(dir)?;
                     if let Err(deny) = check_path_access(&self.policy.fs, &norm_dir) {
@@ -597,7 +595,6 @@ impl PolicyGuard {
                     self.allow_roots.first().cloned()
                 };
 
-                // Check L1 Auto-Allow exact binary + subcommand + strict flag/path allowlist
                 match self.check_auto_allow(bin, args, resolved_base_dir.as_deref()) {
                     Ok(true) if env.is_empty() && !(is_sensitive && tainted) => {
                         return Ok(PolicyDecision::Allowed(self.seal(
@@ -1201,8 +1198,11 @@ mod tests {
         let v = guard
             .verify_envelope(&env, 1020)
             .map_err(|e| e.to_string())?;
-        // Local policy capped max_tier at WorkspaceWrite even though grant asked Privileged!
-        assert_eq!(v.effective_tier, AccessTier::WorkspaceWrite);
+        assert_eq!(
+            v.effective_tier,
+            AccessTier::WorkspaceWrite,
+            "local max_tier must cap a Privileged grant"
+        );
         let decision = guard.evaluate(v, 1020).map_err(|e| e.to_string())?;
         assert!(matches!(
             decision,
@@ -1233,10 +1233,10 @@ mod tests {
         let verified = guard
             .verify_envelope(&env, 1020)
             .map_err(|e| e.to_string())?;
-        // Replaying the same nonce MUST fail
         assert_eq!(
             guard.verify_envelope(&env, 1020).err(),
-            Some(PolicyError::ReplayDetected)
+            Some(PolicyError::ReplayDetected),
+            "replayed nonce must be rejected"
         );
 
         let PolicyDecision::RequireUserSignature(notice) =
@@ -1245,11 +1245,12 @@ mod tests {
             return Err("expected RequireUserSignature".to_owned());
         };
 
-        // Attacker signature MUST fail
         let bad_unlock = sign_approval(&attacker, &notice).map_err(|e| e.to_string())?;
-        assert!(guard.unlock_approval(&bad_unlock, 1030).is_err());
+        assert!(
+            guard.unlock_approval(&bad_unlock, 1030).is_err(),
+            "attacker-signed approval must be rejected"
+        );
 
-        // Re-evaluate fresh request and unlock with genuine user key
         let env2 = make_env(
             &session,
             &grant,
@@ -1274,10 +1275,10 @@ mod tests {
         let good_unlock = sign_approval(&user, &notice2).map_err(|e| e.to_string())?;
         let approved = guard.unlock_approval(&good_unlock, 1050);
         assert!(approved.is_ok());
-        // Re-using the same approval signature MUST fail (one-time consume)
         assert_eq!(
             guard.unlock_approval(&good_unlock, 1051).err(),
-            Some(PolicyError::ApprovalNotFound)
+            Some(PolicyError::ApprovalNotFound),
+            "approval signatures are one-time use"
         );
         Ok(())
     }

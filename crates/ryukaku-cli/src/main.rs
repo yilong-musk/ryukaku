@@ -2,6 +2,8 @@
 //! Ed25519 approval signer (holds `SK_user` locally; pinned TLS 1.3 HTTP/1.1 client with zero
 //! external HTTP client crates).
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};

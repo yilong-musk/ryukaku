@@ -4,6 +4,8 @@
 //! Security property: `ryukaku-hub` NEVER holds the user's root private key (`SK_user`) and
 //! therefore CANNOT forge `SessionGrant`s or high-risk `ApprovalUnlock` signatures.
 
+#![forbid(unsafe_code)]
+
 pub mod audit;
 pub mod http;
 pub mod mcp;

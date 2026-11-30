@@ -6,18 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# Only this isolated crate may use narrowly scoped #[allow(unsafe_code)] for OS syscalls.
-[lints.rust]
-unsafe_code = "warn"
-unused_must_use = "deny"
-missing_debug_implementations = "warn"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-todo = "deny"
-unimplemented = "deny"
+[lints]
+workspace = true
 
 [dependencies]
 ryukaku-proto.workspace = true

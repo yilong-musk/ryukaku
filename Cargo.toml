@@ -18,7 +18,9 @@ rust-version = "1.88"
 license = "MIT"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `deny` rather than `forbid` so `ryukaku-sandbox` can opt in per-syscall with a
+# documented `#[allow(unsafe_code, reason = "...")]`; every other crate stays unsafe-free.
+unsafe_code = "deny"
 unused_must_use = "deny"
 missing_debug_implementations = "warn"
 
@@ -28,6 +30,9 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+too_many_arguments = "deny"
 
 [workspace.dependencies]
 # Internal crates

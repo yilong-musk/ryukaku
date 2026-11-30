@@ -4,6 +4,8 @@
 //! constructed inside this crate after either passing local L1/L2 rules OR verifying a
 //! user-signed Ed25519 approval bound to the exact `action_digest` and one-time `challenge_nonce`.
 
+#![forbid(unsafe_code)]
+
 pub mod config;
 pub mod guard;
 pub mod path;

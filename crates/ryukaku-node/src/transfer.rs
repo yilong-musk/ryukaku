@@ -1,14 +1,6 @@
-//! Constant-memory (O(64 KiB) RAM) disk-to-disk X25519 + HKDF-SHA256 + ChaCha20-Poly1305
-//! end-to-end encrypted file transfer coordinator with mutual Ed25519 KEX authentication.
-//!
-//! Security guarantees:
-//! - Both source read and destination write MUST arrive wrapped in `ryukaku_policy::ApprovedExecution`
-//!   carrying a `SK_user`-signed peer `Ed25519PublicKey`.
-//! - Ephemeral X25519 public keys are signed with `SK_device` (`DOMAIN_TRANSFER_KEX`) and verified
-//!   against the peer device's pinned Ed25519 identity before deriving `ChunkCipher`, preventing
-//!   active Man-in-the-Middle attacks even by a fully compromised `ryukaku-hub`.
-//! - Neither source nor destination buffers the full file in memory; staging temp files use
-//!   `0600` + `O_NOFOLLOW` and are automatically unlinked on error, expiry, or Kill Switch.
+//! Constant-memory disk-to-disk E2E transfer (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`)
+//! with mutually authenticated Ed25519 KEX. Ephemeral keys are signed by `SK_device` and verified
+//! against the `SK_user`-pinned peer identity, so even a compromised hub cannot substitute keys.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -22,7 +14,7 @@ use ryukaku_crypto::{
     constant_time_eq, sign_transfer_kex, verify_transfer_kex,
 };
 use ryukaku_policy::{ApprovedExecution, SandboxConstraints};
-use ryukaku_proto::{Action, ActionResult, WireMessage, b64url_decode, b64url_encode};
+use ryukaku_proto::{Action, ActionResult, TransferKex, WireMessage, b64url_decode, b64url_encode};
 use ryukaku_sandbox::{StreamingDestFile, open_streaming_source_file, prepare_streaming_source};
 use tokio::sync::mpsc;
 
@@ -151,13 +143,15 @@ impl TransferManager {
         let x25519_pub_hex = kex.public_hex();
         let kex_sig_hex = sign_transfer_kex(
             device_identity,
-            &transfer_id,
-            &src_device,
-            &dst_device,
-            "sender",
-            &x25519_pub_hex,
-            meta.total_bytes,
-            &meta.sha256_hex,
+            &TransferKex {
+                transfer_id: &transfer_id,
+                src_device: &src_device,
+                dst_device: &dst_device,
+                role: "sender",
+                x25519_pub_hex: &x25519_pub_hex,
+                total_bytes: meta.total_bytes,
+                sha256_hex: &meta.sha256_hex,
+            },
         );
 
         let mut g = self
@@ -228,16 +222,17 @@ impl TransferManager {
             .clone()
             .ok_or_else(|| "missing pinned peer device pubkey in ApprovedExecution".to_owned())?;
 
-        // Verify source device Ed25519 signature over KEX parameters (blocks untrusted-Hub MitM).
         verify_transfer_kex(
             &src_pubkey,
-            &transfer_id,
-            &src_device,
-            &dst_device,
-            "sender",
-            &peer_x25519_pub_hex,
-            total_bytes,
-            &expected_sha256,
+            &TransferKex {
+                transfer_id: &transfer_id,
+                src_device: &src_device,
+                dst_device: &dst_device,
+                role: "sender",
+                x25519_pub_hex: &peer_x25519_pub_hex,
+                total_bytes,
+                sha256_hex: &expected_sha256,
+            },
             &peer_kex_sig_hex,
         )
         .map_err(|e| format!("source transfer KEX signature verification failed: {e}"))?;
@@ -253,13 +248,15 @@ impl TransferManager {
         let my_pub_hex = kex.public_hex();
         let kex_sig_hex = sign_transfer_kex(
             device_identity,
-            &transfer_id,
-            &src_device,
-            &dst_device,
-            "receiver",
-            &my_pub_hex,
-            total_bytes,
-            &expected_sha256,
+            &TransferKex {
+                transfer_id: &transfer_id,
+                src_device: &src_device,
+                dst_device: &dst_device,
+                role: "receiver",
+                x25519_pub_hex: &my_pub_hex,
+                total_bytes,
+                sha256_hex: &expected_sha256,
+            },
         );
         let cipher = kex
             .derive_cipher_bound(&peer_x25519_pub_hex, &transfer_id, &src_device, &dst_device)
@@ -321,13 +318,15 @@ impl TransferManager {
 
         if let Err(e) = verify_transfer_kex(
             &pending.dst_pubkey,
-            &transfer_id,
-            &pending.src_device,
-            &pending.dst_device,
-            "receiver",
-            &peer_x25519_pub_hex,
-            pending.total_bytes,
-            &pending.expected_sha256,
+            &TransferKex {
+                transfer_id: &transfer_id,
+                src_device: &pending.src_device,
+                dst_device: &pending.dst_device,
+                role: "receiver",
+                x25519_pub_hex: &peer_x25519_pub_hex,
+                total_bytes: pending.total_bytes,
+                sha256_hex: &pending.expected_sha256,
+            },
             &peer_kex_sig_hex,
         ) {
             let _ = out_tx

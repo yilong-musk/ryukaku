@@ -1,6 +1,8 @@
 //! Strict TLS 1.3 transport with SHA-256 certificate pinning, mutual Ed25519
 //! challenge-response handshake, and bounded length-prefixed framing.
 
+#![forbid(unsafe_code)]
+
 pub mod framed;
 pub mod handshake;
 pub mod tls;

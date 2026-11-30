@@ -58,7 +58,6 @@ mod tests {
             assert_eq!(&pkt[6 + i * 6..12 + i * 6], &mac);
         }
 
-        // Verify actual UDP send to loopback receiver
         let rx = UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let rx_addr = rx.local_addr().map_err(|e| e.to_string())?;
         let target = WolTarget {

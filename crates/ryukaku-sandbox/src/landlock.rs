@@ -111,20 +111,22 @@ mod linux_impl {
         }
 
         /// Applies `PR_SET_NO_NEW_PRIVS` + `landlock_restrict_self` inside `pre_exec`.
-        /// Async-signal-safe: zero allocations, only raw syscalls.
         ///
         /// # Safety
-        /// Must only be called in a forked child process (`pre_exec`) with a valid open
-        /// Landlock ruleset file descriptor created by `prepare_landlock`.
-        #[allow(unsafe_code)]
+        /// Only valid in a forked child (`pre_exec`) holding a `prepare_landlock` ruleset fd.
+        #[allow(
+            unsafe_code,
+            reason = "restricting the current process to a Landlock ruleset is raw syscall only"
+        )]
         pub(crate) unsafe fn apply_in_child(ruleset_fd: i32) -> std::io::Result<()> {
-            if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            // SAFETY: async-signal-safe syscalls on a live ruleset fd owned by `PreparedLandlock`.
             unsafe {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 let _ = libc::close(ruleset_fd);
             }
             Ok(())
@@ -134,7 +136,11 @@ mod linux_impl {
     impl Drop for PreparedLandlock {
         fn drop(&mut self) {
             if self.ruleset_fd >= 0 {
-                #[allow(unsafe_code)]
+                #[allow(
+                    unsafe_code,
+                    reason = "closing an owned raw fd has no safe std equivalent"
+                )]
+                // SAFETY: the descriptor is owned by this struct and dropped exactly once.
                 unsafe {
                     let _ = libc::close(self.ruleset_fd);
                 }
@@ -144,7 +150,11 @@ mod linux_impl {
 
     /// Probes the running Linux kernel for Landlock LSM ABI version (returns `None` if unsupported).
     pub fn probe_landlock_abi() -> Option<u32> {
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "probing the Landlock ABI requires the raw create_ruleset syscall"
+        )]
+        // SAFETY: `landlock_create_ruleset` with the version flag takes no pointer arguments.
         let rc = unsafe {
             libc::syscall(
                 SYS_LANDLOCK_CREATE_RULESET,
@@ -177,7 +187,12 @@ mod linux_impl {
         let attr = LandlockRulesetAttr {
             handled_access_fs: ACCESS_FS_V1_ALL,
         };
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "creating a Landlock ruleset requires the raw create_ruleset syscall"
+        )]
+        // SAFETY: `attr` is a `repr(C)` struct whose size is passed alongside it and outlives the
+        // call; the returned descriptor is owned by `PreparedLandlock` right below.
         let fd = unsafe {
             libc::syscall(
                 SYS_LANDLOCK_CREATE_RULESET,
@@ -212,7 +227,6 @@ mod linux_impl {
             }
         }
 
-        // Add policy allow_roots with read-only or read-write rights based on effective_tier.
         let ws_rights = if effective_tier >= AccessTier::WorkspaceWrite {
             ACCESS_RW_DIR
         } else {
@@ -235,7 +249,11 @@ mod linux_impl {
     fn add_path_rule(ruleset_fd: i32, path: &Path, allowed_access: u64) -> std::io::Result<()> {
         let c_path = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path"))?;
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "O_PATH descriptors for ruleset anchoring are only reachable via libc::open"
+        )]
+        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
         let parent_fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
         if parent_fd < 0 {
             return Err(std::io::Error::last_os_error());
@@ -244,7 +262,12 @@ mod linux_impl {
             allowed_access,
             parent_fd,
         };
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "attaching a path-beneath rule requires the raw add_rule syscall"
+        )]
+        // SAFETY: `rule` is a packed `repr(C)` struct matching the kernel UAPI layout, and it
+        // outlives the call; `parent_fd` is an open O_PATH descriptor.
         let rc = unsafe {
             libc::syscall(
                 SYS_LANDLOCK_ADD_RULE,
@@ -254,7 +277,11 @@ mod linux_impl {
                 0u32,
             )
         };
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "closing the temporary O_PATH descriptor has no safe std equivalent"
+        )]
+        // SAFETY: `parent_fd` was opened above and is not used afterwards.
         unsafe {
             let _ = libc::close(parent_fd);
         }
