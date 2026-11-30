@@ -38,7 +38,6 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
     let audit_path = temp_root.join("audit.jsonl");
     fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
 
-    // Workspace file containing a synthetic API key to verify on-device output redaction
     let fake_api_key = format!("sk-proj-{}", "supersecret1234567890abcdef");
     let notes_path = ws.join("notes.txt");
     fs::write(
@@ -47,11 +46,9 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
     )
     .map_err(|e| e.to_string())?;
 
-    // L0 hard-denied `.env` file inside the workspace
     let env_path = ws.join(".env");
     fs::write(&env_path, "DB_PASSWORD=topsecret").map_err(|e| e.to_string())?;
 
-    // 1. Separate Ed25519 keys: User Root, Hub, Device, Session, Attacker
     let user_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
     let hub_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
     let hub_pubkey = hub_id.public_key();
@@ -61,18 +58,9 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
         .map_err(|e| e.to_string())?;
     let attacker_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
 
-    // 2. Start Hub TLS 1.3 listener
-    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-        .map_err(|e| e.to_string())?;
-    let (certs, key, cert_fp) =
-        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
-    let server_cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
-    let agent_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let hub_addr = agent_listener.local_addr().map_err(|e| e.to_string())?;
+    let (tls_acceptor, cert_fp) = self_signed_tls_acceptor()?;
+    let (agent_listener, hub_addr) = bind_loopback().await?;
 
-    // 3. Sign SessionGrant with User Root Key (Hub NEVER holds `user_id`)
     let now = now_unix();
     let mut grant_devices = BTreeMap::new();
     grant_devices.insert("home-4090".to_owned(), AccessTier::Privileged);
@@ -110,12 +98,11 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
 
     let hub_task = tokio::spawn(serve_agent_listener(
         agent_listener,
-        TlsAcceptor::from(server_cfg),
+        tls_acceptor,
         Arc::new(hub_id),
         Arc::clone(&hub_state),
     ));
 
-    // 4. Start `ryukaku-node` outbound over TLS 1.3 with cert pinning + Ed25519 mutual auth
     let mut policy = DevicePolicy::default_template(
         "home-4090".to_owned(),
         user_id.public_key().to_prefixed_string(),
@@ -138,18 +125,13 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
         let _ = connect_and_serve_once(&node_cfg, &device_id_key, guard, jobs).await;
     });
 
-    // Wait for node to finish TLS 1.3 + Ed25519 handshake
-    let mut online = false;
-    for _ in 0..50 {
-        if !hub_state.connected_manifests().is_empty() {
-            online = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(online, "node failed to connect to hub over TLS 1.3");
+    wait_for_connected_devices(&hub_state, 1).await;
+    assert_eq!(
+        hub_state.connected_manifests().len(),
+        1,
+        "node failed to connect to hub over TLS 1.3"
+    );
 
-    // 5. MCP `ryukaku_list_devices` & `ryukaku_fs_read` (verifies secret redaction on-device!)
     let mcp_read_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -173,7 +155,6 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
     );
     assert!(text.contains("[REDACTED:"));
 
-    // 6. L0 Hard-Deny `.env` MUST be rejected even with Privileged grant
     let env_read_rpc = sign_rpc(
         &session_id,
         signed_grant.clone(),
@@ -196,7 +177,6 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
         "expected hard_denied_path, got {outcome_env:?}"
     );
 
-    // 7. Tainted write triggers ApprovalRequired; attacker signature fails; user signature unlocks!
     let target_file = ws.join("approved.txt");
     let tainted_write = sign_rpc(
         &session_id,
@@ -221,7 +201,6 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
         return Err(format!("expected ApprovalRequired, got {outcome_taint:?}"));
     };
 
-    // 7a. Forged approval from compromised Hub / attacker MUST fail on the device
     let forged = sign_approval(&attacker_id, &notice).map_err(|e| e.to_string())?;
     let forged_outcome = hub_state.submit_approval(forged).await?;
     assert!(
@@ -233,7 +212,6 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
         "file must not exist after forged approval"
     );
 
-    // 7b. Fresh tainted write unlocked with genuine user root key (`SK_user`) succeeds!
     let tainted_write_2 = sign_rpc(
         &session_id,
         signed_grant.clone(),
@@ -271,7 +249,6 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
     let written = fs::read_to_string(&target_file).map_err(|e| e.to_string())?;
     assert_eq!(written, "verified-by-user-key");
 
-    // 8. Kill Switch revokes the active SessionGrant immediately on the device
     let notified = hub_state
         .trigger_kill_switch(
             Some("home-4090"),
@@ -302,14 +279,12 @@ async fn e2e_zero_trust_flow_approval_redaction_kill_switch_and_audit() -> Resul
         "expected revoked grant error after kill switch, got {after_kill_outcome:?}"
     );
 
-    // 9. Verify tamper-evident hash-chained audit log
     let verified_count = AuditLog::verify_file(&audit_path)?;
     assert!(
         verified_count >= 5,
         "expected >=5 audit records, got {verified_count}"
     );
 
-    // Tampering 1 byte in audit.jsonl MUST be caught by `verify_file`
     let original_audit = fs::read_to_string(&audit_path).map_err(|e| e.to_string())?;
     let tampered = original_audit.replacen("home-4090", "evil-4090", 1);
     fs::write(&audit_path, tampered).map_err(|e| e.to_string())?;
@@ -351,15 +326,8 @@ async fn e2e_cross_device_encrypted_transfer_with_taint_escalation_and_approval(
     let home_key = Ed25519Identity::generate().map_err(|e| e.to_string())?;
     let session_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
 
-    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-        .map_err(|e| e.to_string())?;
-    let (certs, key, cert_fp) =
-        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
-    let server_cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let hub_addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let (tls_acceptor, cert_fp) = self_signed_tls_acceptor()?;
+    let (listener, hub_addr) = bind_loopback().await?;
 
     let now = now_unix();
     let mut grant_devices = BTreeMap::new();
@@ -403,12 +371,11 @@ async fn e2e_cross_device_encrypted_transfer_with_taint_escalation_and_approval(
     ));
     let hub_task = tokio::spawn(serve_agent_listener(
         listener,
-        TlsAcceptor::from(server_cfg),
+        tls_acceptor,
         Arc::new(hub_id),
         Arc::clone(&hub_state),
     ));
 
-    // Node 1: Untrusted public VPS
     let mut vps_policy = DevicePolicy::default_template(
         "public-vps".to_owned(),
         user_id.public_key().to_prefixed_string(),
@@ -429,7 +396,6 @@ async fn e2e_cross_device_encrypted_transfer_with_taint_escalation_and_approval(
         let _ = connect_and_serve_once(&vps_cfg, &vps_key, vps_guard, JobManager::new()).await;
     });
 
-    // Node 2: Home Dev GPU PC
     let mut home_policy = DevicePolicy::default_template(
         "home-4090".to_owned(),
         user_id.public_key().to_prefixed_string(),
@@ -450,16 +416,9 @@ async fn e2e_cross_device_encrypted_transfer_with_taint_escalation_and_approval(
         let _ = connect_and_serve_once(&home_cfg, &home_key, home_guard, JobManager::new()).await;
     });
 
-    for _ in 0..80 {
-        if hub_state.connected_manifests().len() == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_connected_devices(&hub_state, 2).await;
     assert_eq!(hub_state.connected_manifests().len(), 2);
 
-    // Call MCP `ryukaku_transfer_file`: reading from `Untrusted` public-vps MUST escalate session
-    // taint to `ExternalData`, forcing human Ed25519 approval on `home-4090` before receiving!
     let mcp_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 99,
@@ -489,8 +448,6 @@ async fn e2e_cross_device_encrypted_transfer_with_taint_escalation_and_approval(
     assert_eq!(notice.taint, TaintLevel::ExternalData);
     assert!(!dst_file.exists());
 
-    // User signs approval locally with `SK_user` -> Hub automatically streams 5 E2E encrypted
-    // ChaCha20-Poly1305 chunks -> home-4090 decrypts, verifies SHA-256, writes atomically!
     let unlock = sign_approval(&user_id, &notice).map_err(|e| e.to_string())?;
     let done = hub_state.submit_approval(unlock).await?;
     assert!(
@@ -553,15 +510,8 @@ async fn e2e_wol_relay_blocks_unlisted_targets_and_sends_magic_packet() -> Resul
     let pi_key = Ed25519Identity::generate().map_err(|e| e.to_string())?;
     let session_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
 
-    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-        .map_err(|e| e.to_string())?;
-    let (certs, key, cert_fp) =
-        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
-    let server_cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let hub_addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let (tls_acceptor, cert_fp) = self_signed_tls_acceptor()?;
+    let (listener, hub_addr) = bind_loopback().await?;
 
     let now = now_unix();
     let mut grant_devices = BTreeMap::new();
@@ -594,7 +544,7 @@ async fn e2e_wol_relay_blocks_unlisted_targets_and_sends_magic_packet() -> Resul
     ));
     let hub_task = tokio::spawn(serve_agent_listener(
         listener,
-        TlsAcceptor::from(server_cfg),
+        tls_acceptor,
         Arc::new(hub_id),
         Arc::clone(&hub_state),
     ));
@@ -627,14 +577,9 @@ async fn e2e_wol_relay_blocks_unlisted_targets_and_sends_magic_packet() -> Resul
         let _ = connect_and_serve_once(&pi_cfg, &pi_key, pi_guard, JobManager::new()).await;
     });
 
-    for _ in 0..50 {
-        if !hub_state.connected_manifests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_connected_devices(&hub_state, 1).await;
+    assert_eq!(hub_state.connected_manifests().len(), 1);
 
-    // 1. Unlisted target MUST be denied
     let deny_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -653,7 +598,6 @@ async fn e2e_wol_relay_blocks_unlisted_targets_and_sends_magic_packet() -> Resul
             .contains("wol_target_not_allowed")
     );
 
-    // 2. Registered target wakes cleanly and transmits exact 102-byte WoL magic packet
     let ok_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -676,6 +620,43 @@ async fn e2e_wol_relay_blocks_unlisted_targets_and_sends_magic_packet() -> Resul
     hub_task.abort();
     let _ = fs::remove_dir_all(&temp_root);
     Ok(())
+}
+
+fn self_signed_tls_acceptor() -> Result<(TlsAcceptor, String), String> {
+    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+        .map_err(|e| e.to_string())?;
+    let (certs, key, cert_fp) =
+        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
+    let cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
+    Ok((TlsAcceptor::from(cfg), cert_fp))
+}
+
+async fn bind_loopback() -> Result<(TcpListener, std::net::SocketAddr), String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| e.to_string())?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    Ok((listener, addr))
+}
+
+async fn wait_for_connected_devices(state: &HubState, expected: usize) {
+    for _ in 0..80 {
+        if state.connected_manifests().len() >= expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn assert_connected_devices_stable(state: &HubState, expected: usize) {
+    for _ in 0..50 {
+        assert_eq!(
+            state.connected_manifests().len(),
+            expected,
+            "device registry must stay stable while stale sockets tear down"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// Helper: minimal pinned TLS 1.3 HTTPS/1.1 client for testing Hub's native `--http-tls` server.
@@ -760,26 +741,14 @@ async fn e2e_https_session_hot_reload_and_approval_wait() -> Result<(), String> 
     let node_pubkey_str = node_key.public_key().to_prefixed_string();
     let session_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
 
-    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-        .map_err(|e| e.to_string())?;
-    let (certs, key, cert_fp) =
-        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
-    let server_cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
-    let tls_acceptor = TlsAcceptor::from(server_cfg);
+    let (tls_acceptor, cert_fp) = self_signed_tls_acceptor()?;
 
-    let agent_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let agent_addr = agent_listener.local_addr().map_err(|e| e.to_string())?;
-    let http_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
+    let (agent_listener, agent_addr) = bind_loopback().await?;
+    let (http_listener, http_addr) = bind_loopback().await?;
 
     let mut registered = HashMap::new();
     registered.insert("dev-box".to_owned(), node_key.public_key());
     let audit = AuditLog::open(audit_path)?;
-    // Start Hub with ZERO initial sessions — must hot-reload via HTTPS API!
     let hub_state = Arc::new(HubState::new(
         "tls-admin-token".to_owned(),
         audit,
@@ -819,15 +788,9 @@ async fn e2e_https_session_hot_reload_and_approval_wait() -> Result<(), String> 
         let _ = connect_and_serve_once(&node_cfg, &node_key, guard, JobManager::new()).await;
     });
 
-    for _ in 0..50 {
-        if !hub_state.connected_manifests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_connected_devices(&hub_state, 1).await;
     assert_eq!(hub_state.connected_manifests().len(), 1);
 
-    // 1. Before pushing a SessionGrant, MCP read MUST fail cleanly (no active session)
     let read_req = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -855,7 +818,6 @@ async fn e2e_https_session_hot_reload_and_approval_wait() -> Result<(), String> 
     let resp_val: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     assert_eq!(resp_val["result"]["isError"], serde_json::json!(true));
 
-    // 2. Push user-signed SessionGrant over HTTPS TLS 1.3 (`POST /api/v1/sessions`)
     let now = now_unix();
     let mut devices = BTreeMap::new();
     devices.insert("dev-box".to_owned(), AccessTier::WorkspaceWrite);
@@ -896,7 +858,6 @@ async fn e2e_https_session_hot_reload_and_approval_wait() -> Result<(), String> 
     assert_eq!(info.session_id, "ops-1");
     assert!(info.is_default);
 
-    // 3. `GET /api/v1/sessions` returns the hot-loaded session; MCP read now succeeds immediately!
     let (status, list_body) = https_pinned_request(
         http_addr,
         &cert_fp,
@@ -925,7 +886,6 @@ async fn e2e_https_session_hot_reload_and_approval_wait() -> Result<(), String> 
     assert_eq!(status, 200);
     assert!(mcp_ok_body.contains("tls13-hot-reload-ok"));
 
-    // 4. Trigger tainted write -> spawn `ryukaku_approval_wait` concurrently -> user signs over HTTPS -> waiter unblocks!
     let target_file = ws.join("waited.txt");
     let tainted_rpc = sign_rpc(
         &session_id,
@@ -1020,7 +980,6 @@ async fn e2e_https_session_hot_reload_and_approval_wait() -> Result<(), String> 
         "unblocked-via-watch"
     );
 
-    // 5. `GET /api/v1/approvals/{id}` also reflects Completed; `DELETE /api/v1/sessions/ops-1` removes session
     let (st_code, st_body) = https_pinned_request(
         http_addr,
         &cert_fp,
@@ -1096,21 +1055,10 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
     let session_clone = Ed25519Identity::from_pkcs8_bytes(session_id.pkcs8_bytes().to_vec())
         .map_err(|e| e.to_string())?;
 
-    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-        .map_err(|e| e.to_string())?;
-    let (certs, key, cert_fp) =
-        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
-    let server_cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
-    let tls_acceptor = TlsAcceptor::from(server_cfg);
+    let (tls_acceptor, cert_fp) = self_signed_tls_acceptor()?;
 
-    let agent_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let agent_addr = agent_listener.local_addr().map_err(|e| e.to_string())?;
-    let http_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
+    let (agent_listener, agent_addr) = bind_loopback().await?;
+    let (http_listener, http_addr) = bind_loopback().await?;
 
     let now = now_unix();
     let grant_devices = BTreeMap::from([
@@ -1213,29 +1161,28 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
         let _ = connect_and_serve_once(&vps_cfg, &vps_key, vps_guard, JobManager::new()).await;
     });
 
-    for _ in 0..80 {
-        if hub_state.connected_manifests().len() == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_connected_devices(&hub_state, 2).await;
     assert_eq!(hub_state.connected_manifests().len(), 2);
 
-    // Superseding connection + dropping old connection must not evict `dev-node`.
+    let conn_before_supersede = hub_state.device_connection_id("dev-node");
     let dev_task_2 = tokio::spawn(async move {
         let _ =
             connect_and_serve_once(&dev_cfg_2, &dev_key_2, dev_guard_2, JobManager::new()).await;
     });
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    dev_task_1.abort();
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(
-        hub_state.connected_manifests().len(),
-        2,
-        "old disconnected socket must not evict newer healthy connection"
+    for _ in 0..100 {
+        if hub_state.device_connection_id("dev-node") != conn_before_supersede {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_ne!(
+        hub_state.device_connection_id("dev-node"),
+        conn_before_supersede,
+        "superseding node connection must replace the previous one"
     );
+    dev_task_1.abort();
+    assert_connected_devices_stable(&hub_state, 2).await;
 
-    // `mcp-least-priv-tok` works on POST /mcp, rejected (403) on admin endpoints.
     let list_mcp = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "ryukaku_list_devices", "arguments": {} }
@@ -1267,7 +1214,6 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
         "mcp.token must be forbidden on admin APIs"
     );
 
-    // Writing `.git/config` must be blocked by hard_deny_paths; `git diff --no-index` must not auto-allow.
     let git_cfg_write = hub_state.sign_mcp_envelope(
         "dev-node",
         Action::FsWrite {
@@ -1306,7 +1252,6 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
         ));
     };
 
-    // Compromised Hub blind-signing attack: mutating `notice.action` while keeping `action_digest_hex` must fail.
     assert!(verify_approval_notice(&notice, None).is_ok());
     notice.action = Action::SysInfo;
     assert!(
@@ -1314,7 +1259,6 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
         "sign_approval MUST reject blind-signing when notice.action != notice.action_digest_hex"
     );
 
-    // Compromised Hub X25519 MitM key substitution on TransferRecvInit must fail on destination.
     let mitm_kex = EphemeralX25519::generate().map_err(|e| e.to_string())?;
     let mitm_recv = hub_state.sign_mcp_envelope(
         "dev-node",
@@ -1335,7 +1279,6 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
         "expected KEX signature failure on Hub MitM attempt, got {mitm_out:?}"
     );
 
-    // Async job printing a secret must not leak at any caller-chosen `offset`.
     let synthetic_job_key = format!("sk-proj-{}", "1234567890abcdefghijklmnop");
     let async_secret_env = hub_state.sign_mcp_envelope(
         "dev-node",
@@ -1381,8 +1324,6 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
         );
     }
 
-    // Start a slow sync Exec (`sleep 20`) and trigger global KillSwitch (`grant_id: None`)
-    // concurrently: KillSwitch must preempt immediately without HoL blocking and revoke all grants.
     let slow_env = hub_state.sign_mcp_envelope(
         "dev-node",
         Action::Exec {
@@ -1416,8 +1357,6 @@ async fn e2e_security_regressions_blind_sign_kex_mitm_poll_offset_and_kill_hol()
     );
     tokio::time::sleep(Duration::from_millis(80)).await;
 
-    // Hub sessions must be cleared, AND even a directly-dispatched signed RPC with the old grant
-    // must be rejected as revoked by `dev-node`!
     assert!(
         hub_state.list_sessions().is_empty(),
         "global kill switch must clear active Hub sessions"
@@ -1459,7 +1398,6 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
     let audit_path = temp_root.join("audit.jsonl");
     fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
 
-    // Initialize a real git repository with an initial commit and two delegated worktrees.
     let run_git = |dir: &std::path::Path, args: &[&str]| -> Result<(), String> {
         let out = StdCommand::new("git")
             .args(args)
@@ -1504,7 +1442,6 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
         ],
     )?;
 
-    // Leave uncommitted changes in both worktrees (realistic coding-agent output).
     fs::write(
         wt_merge.join("feature.rs"),
         "pub fn added() -> u32 { 42 }\n",
@@ -1519,15 +1456,8 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
     let node_pubkey_str = node_key.public_key().to_prefixed_string();
     let session_id = Ed25519Identity::generate().map_err(|e| e.to_string())?;
 
-    let tls = generate_self_signed_tls(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-        .map_err(|e| e.to_string())?;
-    let (certs, key, cert_fp) =
-        load_pem_certs_and_key(&tls.cert_pem, &tls.key_pem).map_err(|e| e.to_string())?;
-    let server_cfg = build_tls13_server_config(certs, key).map_err(|e| e.to_string())?;
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let hub_addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let (tls_acceptor, cert_fp) = self_signed_tls_acceptor()?;
+    let (listener, hub_addr) = bind_loopback().await?;
 
     let now = now_unix();
     let signed_grant = sign_grant(
@@ -1557,7 +1487,7 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
     ));
     let hub_task = tokio::spawn(serve_agent_listener(
         listener,
-        TlsAcceptor::from(server_cfg),
+        tls_acceptor,
         Arc::new(hub_id),
         Arc::clone(&hub_state),
     ));
@@ -1585,14 +1515,9 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
         let _ = connect_and_serve_once(&node_cfg, &node_key, guard, JobManager::new()).await;
     });
 
-    for _ in 0..50 {
-        if !hub_state.connected_manifests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_for_connected_devices(&hub_state, 1).await;
+    assert_eq!(hub_state.connected_manifests().len(), 1);
 
-    // 1. `ryukaku_worktree_cleanup` with `force=false` MUST refuse to lose uncommitted changes!
     let clean_safe_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {
@@ -1616,7 +1541,6 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
         "dirty worktree must not be deleted when force=false"
     );
 
-    // 2. `ryukaku_worktree_cleanup` with `force=true` discards `task-clean02` + its branch cleanly!
     let clean_force_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {
@@ -1641,8 +1565,6 @@ async fn e2e_worktree_merge_and_cleanup_mcp_tools() -> Result<(), String> {
         "worktree dir should be removed after force cleanup"
     );
 
-    // 3. `ryukaku_worktree_merge` triggers user Ed25519 approval (`delegation.require_approval=true`),
-    //    then auto-commits `feature.rs`, merges into `main`, and removes `task-merge01`!
     let merge_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {

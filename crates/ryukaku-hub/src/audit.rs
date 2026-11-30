@@ -103,17 +103,17 @@ impl AuditLog {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let hash = compute_record_hash(
+        let hash = compute_record_hash(&HashableFields {
             seq,
             timestamp,
             event,
-            &device_id,
-            &grant_id,
-            &request_id,
-            &summary,
-            &outcome,
-            &guard.prev_hash,
-        )?;
+            device_id: &device_id,
+            grant_id: &grant_id,
+            request_id: &request_id,
+            summary: &summary,
+            outcome: &outcome,
+            prev_hash: &guard.prev_hash,
+        })?;
         let record = AuditRecord {
             seq,
             timestamp,
@@ -166,17 +166,17 @@ impl AuditLog {
                     rec.seq
                 ));
             }
-            let recomputed = compute_record_hash(
-                rec.seq,
-                rec.timestamp,
-                &rec.event,
-                &rec.device_id,
-                &rec.grant_id,
-                &rec.request_id,
-                &rec.summary,
-                &rec.outcome,
-                &rec.prev_hash,
-            )?;
+            let recomputed = compute_record_hash(&HashableFields {
+                seq: rec.seq,
+                timestamp: rec.timestamp,
+                event: &rec.event,
+                device_id: &rec.device_id,
+                grant_id: &rec.grant_id,
+                request_id: &rec.request_id,
+                summary: &rec.summary,
+                outcome: &rec.outcome,
+                prev_hash: &rec.prev_hash,
+            })?;
             if recomputed != rec.hash {
                 return Err(format!("record tampered at seq {}: hash mismatch", rec.seq));
             }
@@ -188,29 +188,7 @@ impl AuditLog {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_record_hash(
-    seq: u64,
-    timestamp: u64,
-    event: &str,
-    device_id: &Option<String>,
-    grant_id: &Option<String>,
-    request_id: &Option<String>,
-    summary: &str,
-    outcome: &str,
-    prev_hash: &str,
-) -> Result<String, String> {
-    let fields = HashableFields {
-        seq,
-        timestamp,
-        event,
-        device_id,
-        grant_id,
-        request_id,
-        summary,
-        outcome,
-        prev_hash,
-    };
-    let bytes = canonical_json_bytes(&fields).map_err(|e| e.to_string())?;
+fn compute_record_hash(fields: &HashableFields<'_>) -> Result<String, String> {
+    let bytes = canonical_json_bytes(fields).map_err(|e| e.to_string())?;
     Ok(sha256_hex(&bytes))
 }

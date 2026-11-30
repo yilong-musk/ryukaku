@@ -1,6 +1,8 @@
 //! Pure wire types, deterministic Canonical JSON, zero-dependency encodings,
 //! domain-separated signing payloads, and length-prefixed framing for Ryukaku.
 
+#![forbid(unsafe_code)]
+
 pub mod encoding;
 pub mod frame;
 pub mod signing;
@@ -8,6 +10,7 @@ pub mod types;
 
 pub use encoding::{b64url_decode, b64url_encode, canonical_json_bytes, hex_decode, hex_encode};
 pub use frame::{MAX_FRAME_BYTES, decode_frame_body, encode_frame, encode_frame_parts};
+pub use signing::TransferKex;
 pub use types::*;
 
 use std::fmt;

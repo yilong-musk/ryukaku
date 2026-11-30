@@ -131,6 +131,25 @@ pub struct JobManager {
     jobs: Arc<Mutex<HashMap<String, Arc<Mutex<JobState>>>>>,
 }
 
+struct DelegatedTaskRequest<'a> {
+    grant_id: &'a str,
+    workspace: &'a str,
+    agent: &'a str,
+    goal: &'a str,
+    use_worktree: bool,
+    effective_tier: AccessTier,
+}
+
+struct AsyncJobSpec<'a> {
+    grant_id: &'a str,
+    bin: &'a str,
+    args: &'a [String],
+    cwd: Option<PathBuf>,
+    extra_env: &'a BTreeMap<String, String>,
+    effective_tier: AccessTier,
+    constraints: &'a SandboxConstraints,
+}
+
 impl JobManager {
     pub fn new() -> Self {
         Self::default()
@@ -257,19 +276,16 @@ impl JobManager {
                     None => constraints.allow_roots.first().cloned(),
                 };
                 if *async_job {
-                    let job_id = self
-                        .spawn_async_job(
-                            &caller_grant_id,
-                            bin,
-                            args,
-                            resolved_cwd,
-                            env,
-                            tier,
-                            &constraints,
-                            false,
-                            None,
-                        )
-                        .await?;
+                    let spec = AsyncJobSpec {
+                        grant_id: &caller_grant_id,
+                        bin,
+                        args,
+                        cwd: resolved_cwd,
+                        extra_env: env,
+                        effective_tier: tier,
+                        constraints: &constraints,
+                    };
+                    let job_id = self.spawn_async_job(spec, false, None).await?;
                     Ok(ActionResult::JobStarted { job_id })
                 } else {
                     self.run_sync_exec(bin, args, resolved_cwd, env, tier, &constraints)
@@ -306,12 +322,14 @@ impl JobManager {
                 ..
             } => {
                 self.start_delegated_task(
-                    &caller_grant_id,
-                    workspace,
-                    agent,
-                    goal,
-                    *use_worktree,
-                    tier,
+                    DelegatedTaskRequest {
+                        grant_id: &caller_grant_id,
+                        workspace,
+                        agent,
+                        goal,
+                        use_worktree: *use_worktree,
+                        effective_tier: tier,
+                    },
                     &constraints,
                 )
                 .await
@@ -511,19 +529,21 @@ impl JobManager {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn spawn_async_job(
+    async fn spawn_async_job<'a>(
         &self,
-        grant_id: &str,
-        bin: &str,
-        args: &[String],
-        cwd: Option<PathBuf>,
-        extra_env: &BTreeMap<String, String>,
-        effective_tier: AccessTier,
-        constraints: &SandboxConstraints,
+        spec: AsyncJobSpec<'a>,
         is_delegated: bool,
         worktree_path: Option<String>,
     ) -> Result<String, SandboxError> {
+        let AsyncJobSpec {
+            grant_id,
+            bin,
+            args,
+            cwd,
+            extra_env,
+            effective_tier,
+            constraints,
+        } = spec;
         let (mut cmd, _landlock_guard) =
             build_sandboxed_command(bin, args, cwd, extra_env, effective_tier, constraints)?;
         let mut child = cmd
@@ -635,17 +655,19 @@ impl JobManager {
         Ok(job_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn start_delegated_task(
         &self,
-        grant_id: &str,
-        workspace: &str,
-        agent: &str,
-        goal: &str,
-        use_worktree: bool,
-        effective_tier: AccessTier,
+        request: DelegatedTaskRequest<'_>,
         constraints: &SandboxConstraints,
     ) -> Result<ActionResult, SandboxError> {
+        let DelegatedTaskRequest {
+            grant_id,
+            workspace,
+            agent,
+            goal,
+            use_worktree,
+            effective_tier,
+        } = request;
         let active_delegated = self
             .jobs
             .lock()
@@ -702,18 +724,17 @@ impl JobManager {
             effective_tier.as_str().to_owned(),
         );
 
+        let spec = AsyncJobSpec {
+            grant_id,
+            bin: &bin,
+            args: &args,
+            cwd: Some(run_dir),
+            extra_env: &env,
+            effective_tier,
+            constraints,
+        };
         let job_id = self
-            .spawn_async_job(
-                grant_id,
-                &bin,
-                &args,
-                Some(run_dir),
-                &env,
-                effective_tier,
-                constraints,
-                true,
-                worktree_path.clone(),
-            )
+            .spawn_async_job(spec, true, worktree_path.clone())
             .await?;
 
         Ok(ActionResult::DelegatedTaskStarted {
@@ -763,7 +784,6 @@ impl JobManager {
             )));
         }
 
-        // Check uncommitted edits inside the worktree
         let (st_code, wt_status, st_err) = self
             .run_sandboxed_git(&["status", "--porcelain"], &wt_real, constraints)
             .await?;
@@ -812,7 +832,6 @@ impl JobManager {
             }
         }
 
-        // Check main workspace status and target branch
         let (_, cur_ws_branch_raw, _) = self
             .run_sandboxed_git(
                 &["rev-parse", "--abbrev-ref", "HEAD"],
@@ -847,7 +866,6 @@ impl JobManager {
             _ => cur_ws_branch,
         };
 
-        // Merge worktree branch into main workspace; abort cleanly on conflict.
         let (m_code, m_out, m_err) = self
             .run_sandboxed_git(
                 &[
@@ -1211,12 +1229,12 @@ fn build_sandboxed_command(
         let apply_rlimit_data =
             !extra_env.contains_key("RYUKAKU_DELEGATION_FENCE") && max_mem_bytes > 0;
 
-        // Narrowly scoped unsafe: ONLY async-signal-safe syscalls inside `pre_exec`:
-        // 1. `setsid` (new process group for clean Kill Switch)
-        // 2. `setrlimit(RLIMIT_CORE=0, RLIMIT_NOFILE<=1024, RLIMIT_DATA<=max_memory_mb)`
-        // 3. `run_as_user` privilege drop (`setgroups` + `setgid` + `setuid`)
-        // 4. Linux `PR_SET_NO_NEW_PRIVS` + Landlock `landlock_restrict_self(fd)`
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "stdio sandbox setup relies on raw libc rlimit/prctl syscalls"
+        )]
+        // SAFETY: `pre_exec` runs in a forked child; everything below is async-signal-safe and
+        // performs no allocation, so it stays sound between `fork` and `execve`.
         unsafe {
             cmd.pre_exec(move || {
                 if libc::setsid() == -1 {
@@ -1240,7 +1258,10 @@ fn build_sandboxed_command(
 
                 #[cfg(target_os = "linux")]
                 if apply_rlimit_data {
-                    #[allow(clippy::cast_possible_truncation)]
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        reason = "RLIMIT_DATA is byte-denominated; max_memory_mb is a small policy bound"
+                    )]
                     let lim = max_mem_bytes as libc::rlim_t;
                     let mut data_lim = libc::rlimit {
                         rlim_cur: 0,
@@ -1291,7 +1312,11 @@ fn kill_process_group(pid: Option<u32>) {
         && let Ok(pgid) = i32::try_from(p)
         && pgid > 0
     {
-        #[allow(unsafe_code)]
+        #[allow(
+            unsafe_code,
+            reason = "signalling a whole process group has no safe libc wrapper"
+        )]
+        // SAFETY: `pgid` is a validated positive process-group id; `kill` only sets errno on failure.
         unsafe {
             let _ = libc::kill(-pgid, libc::SIGKILL);
         }

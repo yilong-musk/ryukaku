@@ -405,7 +405,6 @@ fn redact_prefixed_and_jwt(input: &str) -> (String, bool) {
     while i < bytes.len() {
         let rest = &input[i..];
 
-        // 1. Check JWT (`eyJ<b64>.eyJ<b64>.<b64>`)
         if rest.starts_with("eyJ") && is_token_boundary(bytes, i) {
             let end = scan_jwt_end(rest);
             if let Some(len) = end {
@@ -416,7 +415,6 @@ fn redact_prefixed_and_jwt(input: &str) -> (String, bool) {
             }
         }
 
-        // 2. Check known secret prefixes
         let mut matched = false;
         if is_token_boundary(bytes, i) {
             for &(prefix, min_len, label) in KNOWN_PREFIXES {
@@ -436,7 +434,6 @@ fn redact_prefixed_and_jwt(input: &str) -> (String, bool) {
             continue;
         }
 
-        // Advance one UTF-8 char
         if let Some(ch) = rest.chars().next() {
             out.push(ch);
             i += ch.len_utf8();

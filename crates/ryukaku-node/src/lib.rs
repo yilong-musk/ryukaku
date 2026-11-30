@@ -3,6 +3,8 @@
 //! approved actions concurrently inside `ryukaku-sandbox::JobManager` without head-of-line
 //! blocking, and coordinates mutually authenticated E2E encrypted transfers.
 
+#![forbid(unsafe_code)]
+
 pub mod transfer;
 
 use std::fs::{self, OpenOptions};

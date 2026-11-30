@@ -55,6 +55,16 @@ struct PendingTransferContinuation {
     expected_sha256: String,
 }
 
+struct TransferStreamRoute<'a> {
+    transfer_id: &'a str,
+    src_device: &'a str,
+    dst_device: &'a str,
+    dst_x25519_pub_hex: &'a str,
+    dst_kex_sig_hex: &'a str,
+    total_bytes: u64,
+    expected_sha256: &'a str,
+}
+
 #[derive(Debug)]
 struct ActiveTransferRoute {
     src_device: String,
@@ -182,8 +192,7 @@ impl HubState {
         if !constant_time_eq(expected_pk.as_bytes(), actual_pk.as_bytes()) {
             return Err("session_key public key does not match grant.session_pubkey".to_owned());
         }
-        // Cryptographically verify that `grant.signature_hex` is a valid signature by `grant.signer_pubkey`
-        // so non-user clients cannot overwrite Hub sessions with malformed/unsigned payloads.
+        // Non-user clients must not be able to install malformed or unsigned sessions.
         let claimed_signer = Ed25519PublicKey::from_prefixed_string(&session.grant.signer_pubkey)
             .map_err(|e| format!("invalid grant.signer_pubkey: {e}"))?;
         let now = now_unix();
@@ -328,6 +337,13 @@ impl HubState {
             .read()
             .ok()
             .and_then(|m| m.get(device_id).map(|d| d.manifest.clone()))
+    }
+
+    pub fn device_connection_id(&self, device_id: &str) -> Option<u64> {
+        self.connected_devices
+            .read()
+            .ok()
+            .and_then(|m| m.get(device_id).map(|d| d.conn_id))
     }
 
     fn device_tx(&self, device_id: &str) -> Result<mpsc::Sender<WireMessage>, String> {
@@ -691,32 +707,34 @@ impl HubState {
                         ..
                     },
             } => {
-                self.run_transfer_stream(
-                    &transfer_id,
+                self.run_transfer_stream(TransferStreamRoute {
+                    transfer_id: &transfer_id,
                     src_device,
                     dst_device,
-                    &dst_x25519_pub,
-                    &dst_kex_sig,
+                    dst_x25519_pub_hex: &dst_x25519_pub,
+                    dst_kex_sig_hex: &dst_kex_sig,
                     total_bytes,
-                    &expected_sha256,
-                )
+                    expected_sha256: &expected_sha256,
+                })
                 .await
             }
             other => Ok(other),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_transfer_stream(
         &self,
-        transfer_id: &str,
-        src_device: &str,
-        dst_device: &str,
-        dst_x25519_pub_hex: &str,
-        dst_kex_sig_hex: &str,
-        total_bytes: u64,
-        expected_sha256: &str,
+        route: TransferStreamRoute<'_>,
     ) -> Result<ExecuteOutcome, String> {
+        let TransferStreamRoute {
+            transfer_id,
+            src_device,
+            dst_device,
+            dst_x25519_pub_hex,
+            dst_kex_sig_hex,
+            total_bytes,
+            expected_sha256,
+        } = route;
         let src_tx = self.device_tx(src_device)?;
         let (ack_tx, ack_rx) = oneshot::channel();
         if let Ok(mut active) = self.active_transfers.lock() {
@@ -866,15 +884,15 @@ impl HubState {
             },
         ) = (entry.transfer_continuation, &initial_outcome)
         {
-            self.run_transfer_stream(
-                &cont.transfer_id,
-                &cont.src_device,
-                &cont.dst_device,
-                dst_pub,
-                dst_sig,
-                cont.total_bytes,
-                &cont.expected_sha256,
-            )
+            self.run_transfer_stream(TransferStreamRoute {
+                transfer_id: &cont.transfer_id,
+                src_device: &cont.src_device,
+                dst_device: &cont.dst_device,
+                dst_x25519_pub_hex: dst_pub,
+                dst_kex_sig_hex: dst_sig,
+                total_bytes: cont.total_bytes,
+                expected_sha256: &cont.expected_sha256,
+            })
             .await?
         } else {
             initial_outcome
@@ -1194,7 +1212,6 @@ pub async fn serve_agent_listener(
             let conn_id = st.alloc_conn_id();
             let (tx, mut rx) = mpsc::channel::<WireMessage>(256);
 
-            // Sync any active grant revocations before marking device ready.
             for rev_msg in st.pending_revocations_for_reconnect(now_unix()) {
                 let _ = tx.try_send(rev_msg);
             }
